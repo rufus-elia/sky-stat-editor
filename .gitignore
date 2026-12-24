@@ -1,0 +1,12 @@
+*.exe
+*.exe.sha256
+url.txt
+
+# Never commit game files or saves
+*.pac
+*.tbl
+user.dat
+savedata/
+
+# Personal publishing script
+publish.bat

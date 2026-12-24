@@ -1,0 +1,66 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # only used to publish releases for v* tags
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false # one small dependency
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Check that it starts on Windows
+        env:
+          SKYSTAT_NOOPEN: "1"
+        run: |
+          go build -o smoke.exe .
+          ./smoke.exe > url.txt &
+          trap 'kill %1' EXIT
+          sleep 3
+          url=$(tr -d '\r\n' < url.txt)
+          curl -fsS "${url%%#*}" | grep -q "<title>Sky Stat Editor</title>"
+          curl -fsS -H "X-Token: ${url##*#}" "${url%%#*}api/state" | grep -q '"appVersion"'
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          version="build ${GITHUB_SHA::7}"
+          [[ "$GITHUB_REF" == refs/tags/v* ]] && version="${GITHUB_REF_NAME#v}"
+          go build -trimpath -ldflags "-s -w -H windowsgui -X 'main.version=$version'" -o SkyStatEditor.exe .
+          sha256sum SkyStatEditor.exe | tee SkyStatEditor.exe.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SkyStatEditor
+          path: |
+            SkyStatEditor.exe
+            SkyStatEditor.exe.sha256
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" SkyStatEditor.exe SkyStatEditor.exe.sha256 --generate-notes

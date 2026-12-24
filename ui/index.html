@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sky Stat Editor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 1.5C12 9 6 14.5 6 20.5a10 10 0 0 0 20 0C26 14.5 20 9 16 1.5z' fill='%23d8b267'/%3E%3Cpath d='M11 20.5a5 5 0 0 0 5 5' fill='none' stroke='%231a2342' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Sky Stat Editor</h1>
+  <p id="status" role="status"></p>
+  <div class="actions">
+    <button id="settingsBtn">Settings</button>
+    <button id="restoreBtn">Restore original</button>
+    <button id="discardBtn">Discard changes</button>
+    <button id="saveBtn" class="primary">Save changes</button>
+  </div>
+</header>
+<div id="notice" class="notice" hidden></div>
+<main id="editor" hidden>
+  <nav class="saves" id="saves" aria-label="Saves"></nav>
+  <section class="sheet" id="sheet" aria-label="Characters in this save">
+    <div class="which" id="which"></div>
+    <p class="empty" id="problem" hidden></p>
+    <div id="table">
+      <div class="row names" id="names"></div>
+      <div id="rows"></div>
+      <div class="hint">
+        <p>A droplet gives 20 HP or 1 of another stat, and an elixir gives 100 or 5. SPD, ACC, CRT, EVA and AEV only come from cooking new dishes. Totals also count level, gear, quartz, and what cooking added to the first five.</p>
+        <p>CRT and AEV are percentages: at 100, every attack and craft that lands is critical, and enemy arts miss unless they can't be dodged. EVA works against the enemy's ACC, and your ACC against its EVA.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<section id="findGame" class="setup" hidden>
+  <h2>Find your game</h2>
+  <p>Paste the folder that contains <b>sora_1st.exe</b>. In Steam, right-click the game, then choose Manage and Browse local files.</p>
+  <form><input type="text" required aria-label="Game folder" placeholder="C:\Program Files (x86)\Steam\steamapps\common\Trails in the Sky 1st Chapter"><button class="primary">Open game</button></form>
+</section>
+<section id="findSaves" class="setup" hidden>
+  <h2>Find your saves</h2>
+  <p>Paste the folder named <b>savedata</b>. It is usually in your user folder, under Saved Games, Falcom, Trails in the Sky 1st Chapter.</p>
+  <form><input type="text" required aria-label="Saves folder" placeholder="C:\Users\You\Saved Games\Falcom\Trails in the Sky 1st Chapter\savedata"><button class="primary">Open saves</button></form>
+</section>
+<section id="noSaves" class="setup" hidden>
+  <h2>No saves yet</h2>
+  <p>Save in the game first, then come back to this window.</p>
+</section>
+<dialog id="settings">
+  <h2>Settings</h2>
+  <form class="folder" id="gameForm">
+    <label for="gamePath">Game folder</label>
+    <input id="gamePath" type="text" required spellcheck="false">
+    <div class="line"><button>Change folder</button><button type="button">Find through Steam</button></div>
+  </form>
+  <form class="folder" id="savesForm">
+    <label for="savesPath">Saves folder</label>
+    <input id="savesPath" type="text" required spellcheck="false">
+    <div class="line"><button>Change folder</button><button type="button">Use the usual folder</button></div>
+  </form>
+  <dl>
+    <div><dt>Game version</dt><dd id="gameVersion"></dd></div>
+    <div><dt>App version</dt><dd id="appVersion"></dd></div>
+    <div><dt>Backups<small id="backupsPath"></small></dt><dd><button id="openBackups">Open folder</button></dd></div>
+    <div><dt>Licenses</dt><dd><a href="licenses.txt" target="_blank">Read</a></dd></div>
+  </dl>
+  <button id="settingsClose">Close</button>
+</dialog>
+<dialog id="confirm"><h2></h2><p></p><div class="actions"><button value="no">Cancel</button><button value="yes" class="primary"></button></div></dialog>
+<div id="toast" role="alert" popover="manual"></div>
+<script src="app.js"></script>
+</body>
+</html>
