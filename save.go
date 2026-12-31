@@ -24,14 +24,29 @@ import (
 // unpacked already):
 //
 //	0x000000  u32 version, u32 always 2, u32 checksum of everything after it
+//	0x00000C  story flags, one bit each
 //	0x1022F0  100 character records of 664 bytes, found by the ID at their start
+//	0x11671C  the bag: a u16 count and u16 marks for each item ID
 const (
 	payloadSize = 0x1F4008
+	flagsAt     = 0x0C
 	recordsAt   = 0x1022F0
 	recordSize  = 0x298
 	recordCount = 100
 
+	bagAt   = 0x11671C
+	bagSize = 5000 // item IDs this app looks at. The highest in the game is 4471
+	hadIt   = 1    // the mark an item gets the first time it goes into the bag
+
+	slotsAt, slotCount = 0x22C, 6  // quartz someone wears, in a character record
+	gearAt, gearCount  = 0x25C, 10 // and what they have equipped: weapon, armor, shoes, two accessories, outfit
+
 	curHP, maxHP = 0x0C, 0x10
+
+	// levelUp is the flag of "Enemy Level +50" in New Game+. The title menu sets it, and the only thing
+	// that reads it is the function that works out an enemy's level (sora_1st.exe 1.08, 0xdfb81). The
+	// final battle also asks for it before it unlocks Golden Wings (battle/btl_EV_04_111_03).
+	levelUp = 308
 )
 
 var (
@@ -115,8 +130,54 @@ func (g *gameData) fits(p []byte) bool {
 	return false
 }
 
-// build returns a copy of p with new bonuses, and changes the totals to match as the game does.
-func (g *gameData) build(p []byte, bonus map[int]bonuses) ([]byte, error) {
+func hasLevelUp(p []byte) bool { return p[flagsAt+levelUp/8]>>(levelUp%8)&1 == 1 }
+
+func inBag(p []byte, id int) int { return int(le.Uint16(p[bagAt+4*id:])) }
+
+// worn counts what characters have in their orbments and equipped. It isn't in the bag.
+func worn(p []byte) map[int]int {
+	out := map[int]int{}
+	for i := 0; i < recordCount; i++ {
+		r := p[recordsAt+i*recordSize:][:recordSize]
+		if id := le.Uint32(r); id == 0xFFFF || id == 100 || id == 101 {
+			continue // empty, or Kurt and Anelace, whose things never were the player's
+		}
+		for k := 0; k < slotCount; k++ {
+			out[int(le.Uint32(r[slotsAt+4*k:]))]++
+		}
+		for k := 0; k < gearCount; k++ {
+			out[int(le.Uint32(r[gearAt+4*k:]))]++
+		}
+	}
+	return out
+}
+
+// putItem changes how many of an item are in the bag, as the game's own item_add does
+// (sora_1st.exe 1.06.3).
+func (g *gameData) putItem(p []byte, id, n int) error {
+	for _, x := range g.bag {
+		if x.ID != id {
+			continue
+		}
+		if n < 0 || n > x.Max {
+			return fmt.Errorf("the amount of %s must be from 0 to %d", x.Name, x.Max)
+		}
+		e := p[bagAt+4*id:]
+		if n == inBag(p, id) {
+			return nil
+		}
+		le.PutUint16(e, uint16(n))
+		if n > 0 {
+			le.PutUint16(e[2:], le.Uint16(e[2:])|hadIt)
+		}
+		return nil
+	}
+	return errors.New("the app can't change the amount of that item")
+}
+
+// build returns a copy of p with new bonuses, amounts in the bag, and enemy levels, and changes the
+// totals to match as the game does. up is nil if the enemy levels stay as they are.
+func (g *gameData) build(p []byte, bonus map[int]bonuses, bag map[int]int, up *bool) ([]byte, error) {
 	out := bytes.Clone(p)
 	recs := records(out)
 	for c, b := range bonus {
@@ -139,6 +200,16 @@ func (g *gameData) build(p []byte, bonus map[int]bonuses) ([]byte, error) {
 		}
 		if b[0] != was[0] && le.Uint32(r[curHP:]) > le.Uint32(r[maxHP:]) {
 			copy(r[curHP:curHP+4], r[maxHP:maxHP+4])
+		}
+	}
+	for id, n := range bag {
+		if err := g.putItem(out, id, n); err != nil {
+			return nil, err
+		}
+	}
+	if up != nil {
+		if out[flagsAt+levelUp/8] &^= 1 << (levelUp % 8); *up {
+			out[flagsAt+levelUp/8] |= 1 << (levelUp % 8)
 		}
 	}
 	le.PutUint32(out[8:], checksum(out))
@@ -234,11 +305,22 @@ type member struct {
 	Parts [len(stats)]parts `json:"parts"`
 }
 
+// stock is how many of one item a save has.
+type stock struct {
+	ID   int `json:"id"`
+	Bag  int `json:"bag"`  // in the bag now
+	Orig int `json:"orig"` // before this app changed it
+	Worn int `json:"worn"` // in orbments and equipped
+}
+
 type openSave struct {
 	Slot    string   `json:"slot"`
 	Hash    string   `json:"hash"` // of the file these values came from
 	Edited  bool     `json:"edited"`
 	Members []member `json:"members"`
+	Bag     []stock  `json:"bag"`
+	LevelUp bool     `json:"levelUp"`     // enemies are 50 levels higher
+	OrigUp  bool     `json:"origLevelUp"` // and before this app changed it
 }
 
 // source is a save on disk together with the version of it from before any edits by this app.
@@ -282,7 +364,7 @@ func (a *app) open(g *gameData, dir, slot string) (*openSave, error) {
 			return nil, err
 		}
 	}
-	out := &openSave{Slot: slot, Hash: hashOf(s.file), Edited: s.edited, Members: []member{}}
+	out := &openSave{Slot: slot, Hash: hashOf(s.file), Edited: s.edited, Members: []member{}, Bag: []stock{}, LevelUp: hasLevelUp(now), OrigUp: hasLevelUp(s.payload)}
 	cur := records(now)
 	for c, r := range records(s.payload) {
 		if cur[c] == nil {
@@ -291,11 +373,16 @@ func (a *app) open(g *gameData, dir, slot string) (*openSave, error) {
 		out.Members = append(out.Members, member{c, int(le.Uint32(r[4:])), readBonus(cur[c]), readBonus(r), g.partsOf(r, c)})
 	}
 	sort.Slice(out.Members, func(x, y int) bool { return out.Members[x].ID < out.Members[y].ID })
+	w := worn(now)
+	for _, x := range g.bag {
+		out.Bag = append(out.Bag, stock{x.ID, inBag(now, x.ID), inBag(s.payload, x.ID), w[x.ID]})
+	}
 	return out, nil
 }
 
-// edit writes new bonuses into a save. hash is the file the user was looking at.
-func (a *app) edit(g *gameData, dir, slot, hash string, bonus map[int]bonuses) error {
+// edit writes new bonuses, amounts in the bag and enemy levels into a save. What isn't given goes back to its
+// original. hash is the file the user was looking at.
+func (a *app) edit(g *gameData, dir, slot, hash string, bonus map[int]bonuses, bag map[int]int, up *bool) error {
 	s, err := a.readSource(dir, slot)
 	if err != nil {
 		return err
@@ -306,7 +393,7 @@ func (a *app) edit(g *gameData, dir, slot, hash string, bonus map[int]bonuses) e
 	if !g.fits(s.payload) {
 		return errNoFit
 	}
-	next, err := g.build(s.payload, bonus)
+	next, err := g.build(s.payload, bonus, bag, up)
 	if err != nil {
 		return err
 	}

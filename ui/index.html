@@ -21,16 +21,29 @@
 <div id="notice" class="notice" hidden></div>
 <main id="editor" hidden>
   <nav class="saves" id="saves" aria-label="Saves"></nav>
-  <section class="sheet" id="sheet" aria-label="Characters in this save">
+  <section class="sheet" id="sheet" aria-label="This save">
     <div class="which" id="which"></div>
     <p class="empty" id="problem" hidden></p>
-    <div id="table">
+    <div class="levels" id="levels">
+      <input type="checkbox" id="levelUp" aria-describedby="levelHint"><label for="levelUp">Enemy level +50</label>
+      <p id="levelHint"></p>
+    </div>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div id="table" role="tabpanel" aria-labelledby="tab-stats">
       <div class="row names" id="names"></div>
       <div id="rows"></div>
       <div class="hint">
         <p>A droplet gives 20 HP or 1 of another stat, and an elixir gives 100 or 5. SPD, ACC, CRT, EVA and AEV only come from cooking new dishes. Totals also count level, gear, quartz, and what cooking added to the first five.</p>
         <p>CRT and AEV are percentages: at 100, every attack and craft that lands is critical, and enemy arts miss unless they can't be dodged. EVA works against the enemy's ACC, and your ACC against its EVA.</p>
       </div>
+    </div>
+    <div id="bag" role="tabpanel">
+      <form class="all" id="allForm">
+        <label for="allCount">Have at least</label><input id="allCount" type="number" min="1" required>
+        <span id="allWords"></span><button>Add</button>
+      </form>
+      <div id="groups"></div>
+      <div class="hint"><p id="bagHint"></p></div>
     </div>
   </section>
 </main>

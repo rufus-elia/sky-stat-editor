@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 )
 
 var le = binary.LittleEndian
@@ -55,6 +56,92 @@ type gameData struct {
 	status  [partySize][]byte   // each party member's StatusParam row
 	slots   [partySize][][]byte // and their OrbmentSlotParam rows, in order
 	items   map[uint32][]byte
+	bag     []item // what can be changed in the bag, in the order of the item table
+}
+
+// item is something in the bag that this app can change the amount of.
+type item struct {
+	ID     int    `json:"id"`
+	Name   string `json:"name"`
+	Page   string `json:"page"`             // quartz, armor, accessories or ingredients
+	Group  string `json:"group"`            // the row on that page it is under
+	Max    int    `json:"max"`              // the most the bag holds
+	Effect string `json:"effect,omitempty"` // what wearing it does
+}
+
+// Numbers in ItemTableData: the kind of an item, and the section of the game's menu it is in.
+const (
+	armorKind, bootsKind, accessoryKind, quartzKind, materialKind = 12, 13, 14, 18, 20
+	ingredientTab, fishTab                                        = 7, 28
+)
+
+var elements = [...]string{"", "Earth", "Water", "Fire", "Wind", "Time", "Space", "Mirage"}
+
+// placeOf returns the page and the row an item belongs on, or nothing if the app leaves it alone.
+func placeOf(r []byte, name string) (page, group string) {
+	switch id := le.Uint32(r); r[0x18] {
+	case quartzKind:
+		if e := int(le.Uint16(r[0x1E:])); e >= 1 && e < len(elements) {
+			return "quartz", elements[e]
+		}
+	case armorKind:
+		return "armor", "Armor"
+	case bootsKind:
+		return "armor", "Boots"
+	case accessoryKind:
+		switch {
+		case id >= 1600 && id < 1700:
+			return "accessories", "Against ailments"
+		case id >= 1700 && id < 1800:
+			return "accessories", "Spheres"
+		}
+		return "accessories", "Others"
+	case materialKind: // also what strengthens weapons, which is in a different tab
+		switch tab := r[0x19]; {
+		case tab == fishTab:
+			return "ingredients", "Fish"
+		case tab == ingredientTab && strings.HasPrefix(name, "Monster "):
+			return "ingredients", "From monsters"
+		case tab == ingredientTab:
+			return "ingredients", "Groceries"
+		}
+	}
+	return "", ""
+}
+
+// flats are the flat amounts in an item row, in the order the game lists them.
+var flats = []struct {
+	name string
+	at   int
+}{{"HP", 0x80}, {"EP", 0x84}, {"STR", 0x88}, {"DEF", 0x8C}, {"ATS", 0x90}, {"ADF", 0x94}, {"ACC", 0xA0}, {"EVA", 0xA4}, {"AEV", 0xA8}, {"CRT", 0xAC}, {"SPD", 0xB0}, {"MOV", 0xB4}}
+
+// partyNames are the party members by ID, for things only one of them can wear.
+var partyNames = [partySize]string{"Estelle", "Joshua", "Schera", "Olivier", "Kloe", "Agate", "Tita", "Zin"}
+
+// effectOf says what wearing an item does, and who can if it isn't everyone. help holds the game's own words for each effect ID,
+// such as "Resist Poison (%d%%)".
+func effectOf(r []byte, help map[uint16]string) string {
+	var out []string
+	for e := 0; e < 5; e++ {
+		h := help[le.Uint16(r[0x2C+16*e:])]
+		if h == "" {
+			continue
+		}
+		for k := 0; k < 3; k++ {
+			h = strings.Replace(h, "%d", fmt.Sprint(int32(le.Uint32(r[0x30+16*e+4*k:]))), 1)
+		}
+		out = append(out, strings.ReplaceAll(h, "%%", "%"))
+	}
+	for _, f := range flats {
+		if v := int32(le.Uint32(r[f.at:])); v != 0 {
+			out = append(out, fmt.Sprintf("%s%+d", f.name, v))
+		}
+	}
+	s := strings.Join(out, ", ")
+	if who := le.Uint16(r[4:]); who < partySize {
+		s = strings.TrimPrefix(s+". Only for "+partyNames[who], ". ")
+	}
+	return s
 }
 
 var errTables = errors.New("the game's files are not in a format this app knows")
@@ -144,9 +231,25 @@ func rows(t []byte, name string, min int) ([][]byte, error) {
 	return nil, errTables
 }
 
+// effectHelp returns the game's words for item effects. Without them the app works as well.
+func effectHelp(pac string) map[uint16]string {
+	const name = "t_itemhelp.tbl"
+	out := map[uint16]string{}
+	t, err := readTables(pac, name)
+	if err != nil {
+		return out
+	}
+	help, _ := rows(t[name], "SkillEffectHelpData", 16)
+	for _, r := range help {
+		out[le.Uint16(r)] = cstr(t[name], le.Uint64(r[8:]))
+	}
+	return out
+}
+
 func loadGame(pacDir string) (*gameData, error) {
-	const names, status, item, orbment, text = "t_name.tbl", "t_status.tbl", "t_item.tbl", "t_orbment.tbl", "t_text.tbl"
-	t, err := readTables(filepath.Join(pacDir, "table_en.pac"), names, status, item, orbment, text)
+	const names, status, itemTable, orbment, text = "t_name.tbl", "t_status.tbl", "t_item.tbl", "t_orbment.tbl", "t_text.tbl"
+	pac := filepath.Join(pacDir, "table_en.pac")
+	t, err := readTables(pac, names, status, itemTable, orbment, text)
 	if err != nil {
 		return nil, err
 	}
@@ -178,12 +281,22 @@ func loadGame(pacDir string) (*gameData, error) {
 		}
 	}
 
-	items, err := rows(t[item], "ItemTableData", 0xB4)
+	items, err := rows(t[itemTable], "ItemTableData", 0xD0)
 	if err != nil {
 		return nil, err
 	}
+	help := effectHelp(pac)
 	for _, r := range items {
 		g.items[le.Uint32(r)] = r
+		x := item{ID: int(le.Uint32(r)), Name: strings.TrimSpace(cstr(t[itemTable], le.Uint64(r[0xC8:]))), Max: int(le.Uint32(r[0xB8:]))}
+		x.Page, x.Group = placeOf(r, x.Name)
+		if x.Page == "" || x.ID >= bagSize || x.Name == "" || x.Max < 1 || x.Max > 9999 {
+			continue
+		}
+		if x.Page == "accessories" || x.Page == "armor" {
+			x.Effect = effectOf(r, help)
+		}
+		g.bag = append(g.bag, x)
 	}
 	slots, err := rows(t[orbment], "OrbmentSlotParam", 12)
 	if err != nil {

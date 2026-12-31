@@ -5,14 +5,29 @@ const STATS = ['HP', 'STR', 'DEF', 'ATS', 'ADF', 'SPD', 'ACC', 'CRT', 'EVA', 'AE
 const GROUPS = [['Droplets and elixirs', 0, 5], ['Cooking', 5, 10]];
 // Where the sliders end. Higher values, up to the game's limit, can be typed.
 const USUAL = [10000, 3000, 3000, 3000, 3000, 300, 200, 100, 200, 100];
+// The pages for the bag, by their name in game.go: the title, the number to fill in, and the words around it.
+const PAGES = {
+  quartz: ['Quartz', 4, 'of every quartz', 'These are the quartz in your bag. The ones in orbments are not included and stay where they are.'],
+  armor: ['Armor & boots', 4, 'of every piece', 'These are the armor and boots in your bag. The ones someone wears are not included and stay where they are.'],
+  accessories: ['Accessories', 2, 'of every accessory', 'These are the accessories in your bag. The ones someone wears are not included and stay where they are.'],
+  ingredients: ['Ingredients', 99, 'of every ingredient', 'These are the ingredients for cooking. The ones from monsters also strengthen equipment.'],
+};
+const GEMS = { Earth: '#c08a4e', Water: '#5b9fe6', Fire: '#e2604f', Wind: '#5fc48a', Time: '#8d86a8', Space: '#e3c65b', Mirage: '#cfd6e6' };
+const GROUP_ORDER = [...Object.keys(GEMS), 'Armor', 'Boots', 'Groceries', 'From monsters', 'Fish'];
 // now is the save being shown, vals the bonuses on screen by character, opened the character whose sliders show.
-let S = {}, now = null, vals = {}, opened = null, listed = '';
+// bag is the amounts on screen by item ID, unfolded the groups that are open, tab the page that shows, up if enemies are to be 50 levels higher.
+let S = {}, now = null, vals = {}, opened = null, listed = '', bag = {}, unfolded = new Set(), tab = 'stats', wanted = {}, up = false;
 
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const names = new Intl.ListFormat('en');
 const members = () => now?.members ?? [];
 const same = (a, b) => a.every((v, i) => v === b[i]);
-const pending = () => members().filter(m => !same(vals[m.id], m.bonus));
+const stock = () => now?.bag ?? [];
+const stockOf = id => stock().find(s => s.id === id);
+const itemsOn = page => (S.items ?? []).filter(x => x.page === page);
+const kinds = group => itemsOn(tab).filter(x => x.group === group);
+// Everything that is not saved yet, by name.
+const pending = () => [...members().filter(m => !same(vals[m.id], m.bonus)).map(m => CHARS[m.id]), ...(stock().length ? Object.keys(PAGES).filter(p => itemsOn(p).some(x => bag[x.id] !== stockOf(x.id).bag)).map(p => PAGES[p][0]) : []), ...(now?.members && up !== now.levelUp ? ['Enemy level'] : [])];
 // Works like parts.total in game.go.
 function total(p, bonus) { const t = p.rest + bonus; return Math.min(p.maxTotal, Math.max(0, t + Math.trunc(t * p.percent / 100))); }
 
@@ -40,7 +55,7 @@ function ask(title, text, yes) {
 
 function take(state) {
   S = state; now = state.open ?? null;
-  vals = Object.fromEntries(members().map(m => [m.id, [...m.bonus]]));
+  vals = Object.fromEntries(members().map(m => [m.id, [...m.bonus]])); bag = Object.fromEntries(stock().map(s => [s.id, s.bag])); up = !!now?.levelUp;
   const usable = !state.error && !state.missing;
   $('editor').hidden = !usable || !now;
   $('findGame').hidden = state.missing !== 'game'; $('findSaves').hidden = state.missing !== 'saves'; $('noSaves').hidden = !usable || !!now;
@@ -164,9 +179,15 @@ function toggle(id) {
   rowOf(id).scrollIntoView({ block: 'nearest' });
 }
 
+function paintLevels() {
+  $('levelUp').checked = up; $('levels').classList.toggle('changed', up !== !!now?.origLevelUp);
+  $('levelHint').textContent = up ? 'Every enemy is 50 levels higher, bosses too. The final boss is then level 100, which Golden Wings asks for.' : 'The option of New Game+, for any save. It makes the final boss level 100 for the Golden Wings achievement.';
+}
+$('levelUp').onchange = e => { up = e.target.checked; paintLevels(); paintTop(); };
+
 function paintTop() {
   const list = pending();
-  $('status').textContent = list.length ? `${names.format(list.map(m => CHARS[m.id]))} changed, not saved yet` : now?.edited ? 'This save has your edits' : '';
+  $('status').textContent = list.length ? `${names.format(list)} changed, not saved yet` : now?.edited ? 'This save has your edits' : '';
   $('saveBtn').disabled = $('discardBtn').disabled = !list.length;
   $('restoreBtn').disabled = !now?.edited;
   window.onbeforeunload = list.length ? e => e.preventDefault() : null;
@@ -174,22 +195,93 @@ function paintTop() {
 function render() {
   renderNotice(); renderSaves(); renderWhich(); paintTop();
   $('problem').hidden = !now?.error; $('problem').textContent = now?.error ?? '';
-  $('table').hidden = !!now?.error || !now;
+  const shown = now && !now.error; $('tabs').hidden = $('levels').hidden = !shown; paintLevels();
+  for (const t of $('tabs').children) { const on = t.dataset.page === tab; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; if (on) $('bag').setAttribute('aria-labelledby', t.id); }
+  $('table').hidden = !shown || tab !== 'stats'; $('bag').hidden = !shown || tab === 'stats';
+  renderBag();
   if (!members().some(m => m.id === opened)) opened = null;
   $('rows').replaceChildren(...members().map(makeRow));
   if (opened !== null) openBody(opened);
   members().forEach(paintRow);
 }
 
+// One kind of item: a slider and a number box.
+function amount(q) {
+  const s = stockOf(q.id), id = `q${q.id}`, max = Math.max(q.max, s.orig);
+  const range = el('input', { type: 'range', id, min: 0, max, step: 1 });
+  const num = el('input', { type: 'number', min: 0, max: q.max, step: 1, required: true }); num.setAttribute('aria-label', `${q.name} in the bag`);
+  const was = el('span', { className: 'was' }); was.style.setProperty('--o', s.orig / max);
+  const note = el('p', { className: 'note' });
+  const f = el('div', { className: 'field' }, el('label', { htmlFor: id, textContent: q.name }), el('div', { className: 'track' }, was, range), num,
+    el('span', { className: 'worn', textContent: s.worn ? `${s.worn} equipped` : '' }), note);
+  const paint = skip => {
+    const n = bag[q.id], changed = n !== s.orig;
+    if (range !== skip) range.value = n;
+    if (num !== skip) num.value = n;
+    range.style.setProperty('--v', n / max);
+    was.hidden = !changed; f.classList.toggle('changed', changed);
+    note.textContent = [q.effect, changed && `Original: ${s.orig}`].filter(Boolean).join('. '); note.hidden = !note.textContent;
+  };
+  const apply = (n, skip) => { bag[q.id] = n; paint(skip); paintGroup(q.group); paintTop(); };
+  range.oninput = () => apply(+range.value, range);
+  num.oninput = () => { if (num.validity.valid) apply(+num.value, num); };
+  num.onblur = () => paint();
+  paint();
+  return f;
+}
+const groupOf = g => $('groups').querySelector(`[data-group="${g}"]`);
+const touched = g => kinds(g).some(q => bag[q.id] !== stockOf(q.id).orig);
+function paintGroup(g) {
+  const r = groupOf(g), list = kinds(g), sum = list.reduce((n, q) => n + bag[q.id], 0), open = unfolded.has(g);
+  r.classList.toggle('edited', touched(g)); r.classList.toggle('open', open);
+  r.querySelector('.head').setAttribute('aria-expanded', open);
+  r.querySelector('.head span').textContent = sum ? `${sum} in the bag, ${list.filter(q => bag[q.id]).length} of ${list.length} kinds` : 'None in the bag';
+  const reset = r.querySelector('.reset'); if (reset) reset.disabled = !touched(g);
+}
+function fillGroup(g) {
+  const r = groupOf(g); r.querySelector('.body')?.remove();
+  if (unfolded.has(g)) r.append(el('div', { className: 'body' }, ...kinds(g).map(amount), el('button', { type: 'button', className: 'reset', textContent: 'Reset these',
+    onclick: () => { for (const q of kinds(g)) bag[q.id] = stockOf(q.id).orig; fillGroup(g); paintTop(); } })));
+  paintGroup(g);
+}
+function renderBag() {
+  if (tab === 'stats') return;
+  const [, , words, hint] = PAGES[tab], items = stock().length ? itemsOn(tab) : [], max = Math.max(1, ...items.map(q => q.max));
+  const list = [...new Set(items.map(q => q.group))].sort((a, b) => GROUP_ORDER.indexOf(a) - GROUP_ORDER.indexOf(b));
+  $('allCount').max = max; $('allCount').value = wanted[tab] ?? PAGES[tab][1]; $('allWords').textContent = words;
+  $('bagHint').textContent = `${hint} The game holds up to ${max} of each.`;
+  $('groups').replaceChildren(...list.map(g => {
+    const gem = GEMS[g] ? [el('i', { className: 'gem' })] : []; gem[0]?.style.setProperty('--gem', GEMS[g]);
+    const r = el('div', { className: `person group${gem.length ? ' element' : ''}` }, el('button', { type: 'button', className: 'head', onclick: () => { unfolded.delete(g) || unfolded.add(g); fillGroup(g); } },
+      ...gem, el('b', { textContent: g }), el('span')));
+    r.dataset.group = g; return r;
+  }));
+  list.forEach(fillGroup);
+}
+$('allCount').oninput = e => { wanted[tab] = e.target.value; };
+$('allForm').onsubmit = e => {
+  e.preventDefault(); const n = +$('allCount').value; let more = 0;
+  for (const q of itemsOn(tab)) if (bag[q.id] < Math.min(n, q.max)) { bag[q.id] = Math.min(n, q.max); more++; }
+  renderBag(); paintTop(); toast(more ? `${more} kinds raised to ${n}. Save changes to keep it.` : `You already have ${n} or more of each.`);
+};
+$('tabs').append(...[['stats', 'Characters', 'table'], ...Object.entries(PAGES).map(([p, [title]]) => [p, title, 'bag'])].map(([p, title, panel]) => {
+  const b = el('button', { id: 'tab-' + p, textContent: title, onclick: () => { if (p !== tab) { tab = p; render(); } } });
+  b.setAttribute('role', 'tab'); b.setAttribute('aria-controls', panel); b.dataset.page = p; return b;
+}));
+$('tabs').onkeydown = e => {
+  const all = [...$('tabs').children], step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!step) return;
+  const o = all[(all.findIndex(t => t.dataset.page === tab) + step + all.length) % all.length]; o.click(); o.focus();
+};
+
 $('names').append(el('span', { textContent: 'Permanent bonuses' }), ...STATS.map(s => el('span', { textContent: s })), el('span'));
 $('saveBtn').onclick = async () => {
   $('saveBtn').disabled = true;
-  const j = await call(on('save'), { hash: now.hash, bonus: vals });
+  const j = await call(on('save'), { hash: now.hash, bonus: vals, bag, levelUp: up });
   if (j) { take(j); toast('Saved. Load this save in the game to see it.'); return; }
   paintTop();
   const s = await call(on('state')); if (s && s.open?.hash !== now.hash) take(s); // someone else changed the file
 };
-$('discardBtn').onclick = () => { for (const m of members()) vals[m.id] = [...m.bonus]; render(); toast('Changes discarded.'); };
+$('discardBtn').onclick = () => { for (const m of members()) vals[m.id] = [...m.bonus]; for (const s of stock()) bag[s.id] = s.bag; up = now.levelUp; render(); toast('Changes discarded.'); };
 $('restoreBtn').onclick = async () => {
   if (!await ask('Restore this save?', 'It goes back to exactly what the game saved, before your edits here.', 'Restore original')) return;
   const j = await call(on('restore'), { hash: now.hash }); if (j) { take(j); toast('Original save restored.'); }

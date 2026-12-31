@@ -155,7 +155,7 @@ func (a *app) state(slot string) map[string]any {
 		out["error"] = friendly(err)
 		return out
 	}
-	out["gameVersion"] = g.version
+	out["gameVersion"], out["items"] = g.version, g.bag
 	if dir == "" {
 		out["missing"] = "saves"
 		return out
@@ -209,10 +209,12 @@ func (a *app) api(fn func(r *http.Request, slot string) error) http.HandlerFunc 
 	}
 }
 
-// change is a new set of bonuses for one save.
+// change is a new set of bonuses, amounts in the bag and enemy levels for one save.
 type change struct {
-	Hash  string        `json:"hash"`
-	Bonus map[int][]int `json:"bonus"` // by character ID
+	Hash    string        `json:"hash"`
+	Bonus   map[int][]int `json:"bonus"` // by character ID
+	Bag     map[int]int   `json:"bag"`   // by item ID
+	LevelUp *bool         `json:"levelUp"`
 }
 
 func readChange(r *http.Request) (c change, bonus map[int]bonuses, err error) {
@@ -251,7 +253,7 @@ func (a *app) routes() http.Handler {
 		if err != nil {
 			return err
 		}
-		return a.edit(g, a.findSaves(), slot, c.Hash, bonus)
+		return a.edit(g, a.findSaves(), slot, c.Hash, bonus, c.Bag, c.LevelUp)
 	}))
 	m.HandleFunc("POST /api/restore", a.api(func(r *http.Request, slot string) error {
 		c, _, err := readChange(r)

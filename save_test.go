@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +99,38 @@ func fakeGame(t *testing.T) string {
 	item := func(id uint32, fill func(r []byte)) func([]byte, func(string) uint64) {
 		return func(r []byte, _ func(string) uint64) { le.PutUint32(r, id); fill(r) }
 	}
+	thing := func(id uint32, name string, kind, tab byte, max int, effects ...uint32) func([]byte, func(string) uint64) {
+		return func(r []byte, text func(string) uint64) {
+			le.PutUint32(r, id)
+			r[0x18], r[0x19] = kind, tab
+			le.PutUint32(r[4:], 0xFFFF) // anyone can wear it
+			le.PutUint32(r[0xB8:], uint32(max))
+			le.PutUint64(r[0xC8:], text(name))
+			for i, v := range effects { // an effect and what goes with it
+				le.PutUint32(r[0x2C+4*i:], v)
+			}
+		}
+	}
+	gem := func(id uint32, name string, element, max int) func([]byte, func(string) uint64) {
+		return func(r []byte, text func(string) uint64) {
+			le.PutUint32(r, id)
+			r[0x18] = quartzKind
+			le.PutUint16(r[0x1E:], uint16(element))
+			le.PutUint32(r[0xB8:], uint32(max))
+			le.PutUint64(r[0xC8:], text(name))
+		}
+	}
 	items := block{name: "ItemTableData", size: 232, rows: []func([]byte, func(string) uint64){
+		gem(3700, "Defense 1", 1, 99), gem(3751, "Defense 3+", 1, 99), gem(4350, "Hidden Leaf", 7, 99),
+		gem(4351, "Not one", 8, 99), gem(70000, "Out of the bag", 1, 99),
+		thing(1600, "Silver Earrings ", accessoryKind, 11, 99, 1100, 75, 0, 0, 1046, 10, 20, 0, 1), thing(1701, "Green Sphere+", accessoryKind, 11, 99, 4321),
+		thing(1820, "Regalia Garb", accessoryKind, 11, 99), thing(80, "U-Material", materialKind, 5, 9999), thing(2000, "Crisp Onion", materialKind, ingredientTab, 999),
+		thing(2034, "Monster Meat", materialKind, ingredientTab, 999), thing(2053, "Salmon", materialKind, fishTab, 999), thing(1, "Tear Balm", 1, 1, 99),
+		thing(1000, "Leather Vest", armorKind, 9, 99), thing(1116, "Strega-α", bootsKind, 10, 99),
+		func(r []byte, text func(string) uint64) { // an outfit, which the app leaves alone
+			thing(2500, "Casual Outfit", 15, 12, 1)(r, text)
+			le.PutUint32(r[4:], 0)
+		},
 		item(sword, func(r []byte) { le.PutUint32(r[0x88:], 50) }),
 		item(charm, func(r []byte) {
 			le.PutUint16(r[0x2C:], 1004)
@@ -114,17 +146,36 @@ func fakeGame(t *testing.T) string {
 			le.PutUint16(r[0x2C:], 1008)
 		}),
 	}}
+	for i, fill := range items.rows { // boots only Estelle can wear, and what the vest and they add
+		items.rows[i] = func(r []byte, text func(string) uint64) {
+			switch fill(r, text); le.Uint32(r) {
+			case 1000:
+				le.PutUint32(r[0x8C:], 16)
+				le.PutUint32(r[0x94:], 12)
+			case 1116:
+				le.PutUint32(r[4:], 0)
+				le.PutUint32(r[0xB0:], 7)
+			}
+		}
+	}
 	text := block{name: "TextTableData", size: 16, rows: []func([]byte, func(string) uint64){
 		func(r []byte, text func(string) uint64) {
 			le.PutUint64(r, text("TXT_TITLE_PATCH_VER"))
 			le.PutUint64(r[8:], text("Ver. 9.99"))
 		},
 	}}
+	help := block{name: "SkillEffectHelpData", size: 88}
+	for id, words := range map[uint16]string{1100: "Resist Poison (%d%%)", 1046: "Recover %d%% HP & EP/CP+%d before KO"} {
+		help.rows = append(help.rows, func(r []byte, text func(string) uint64) {
+			le.PutUint16(r, id)
+			le.PutUint64(r[8:], text(words))
+		})
+	}
 	dir := filepath.Join(t.TempDir(), "game", "pac", "steam")
 	must(t, os.MkdirAll(dir, 0o755))
 	must(t, os.WriteFile(filepath.Join(dir, "table_en.pac"), fakePac(map[string][]byte{
 		"t_name.tbl": fakeTable(people), "t_status.tbl": fakeTable(status), "t_item.tbl": fakeTable(items),
-		"t_orbment.tbl": fakeTable(slots), "t_text.tbl": fakeTable(text), "t_other.tbl": fakeTable(text),
+		"t_orbment.tbl": fakeTable(slots), "t_text.tbl": fakeTable(text), "t_other.tbl": fakeTable(text), "t_itemhelp.tbl": fakeTable(help),
 	}), 0o644))
 	return dir
 }
@@ -217,7 +268,7 @@ func (w *world) look(slot string) *openSave {
 }
 
 func (w *world) set(slot string, bonus map[int]bonuses) error {
-	return w.edit(w.g, w.saves, slot, w.look(slot).Hash, bonus)
+	return w.edit(w.g, w.saves, slot, w.look(slot).Hash, bonus, nil, nil)
 }
 
 func TestFormula(t *testing.T) {
@@ -325,6 +376,122 @@ func TestCookingStats(t *testing.T) {
 	}
 }
 
+func TestBag(t *testing.T) {
+	w := newWorld(t)
+	p := fakePayload(t, w.g)
+	put := func(id, n, marks int) {
+		le.PutUint16(p[bagAt+4*id:], uint16(n))
+		le.PutUint16(p[bagAt+4*id+2:], uint16(marks))
+	}
+	put(3700, 3, 3)
+	put(4350, 0, 2)                                           // seen in a shop, never had
+	le.PutUint32(p[recordsAt+1*recordSize+slotsAt+4:], 3700)  // Estelle wears one
+	le.PutUint32(p[recordsAt+20*recordSize:], 117)            // so does someone a mod brings
+	le.PutUint32(p[recordsAt+20*recordSize+slotsAt:], 3700)   //
+	le.PutUint32(p[recordsAt+21*recordSize+slotsAt+8:], 3751) // an empty record doesn't count
+	put(1600, 2, 3)
+	put(2000, 40, 11)
+	put(1000, 5, 3)
+	le.PutUint32(p[recordsAt+20*recordSize+gearAt+4:], 1000)  // that someone wears the vest
+	le.PutUint32(p[recordsAt+1*recordSize+gearAt+12:], 1600)  // Estelle wears two of these
+	le.PutUint32(p[recordsAt+1*recordSize+gearAt+16:], 1600)  //
+	le.PutUint32(p[recordsAt+20*recordSize+gearAt+16:], 1600) // and that someone one
+	le.PutUint32(p[recordsAt+22*recordSize:], 101)            // Anelace's own doesn't count
+	le.PutUint32(p[recordsAt+22*recordSize+gearAt+12:], 1820) //
+	le.PutUint32(p[8:], checksum(p))
+	w.put("save003", p, "2026-12-24T20:01")
+	before := w.file("save003")
+
+	o := w.look("save003")
+	gems := func(o *openSave) []stock { return o.Bag[:3] }
+	want := []stock{{3700, 3, 3, 2}, {3751, 0, 0, 0}, {4350, 0, 0, 0}, {1600, 2, 2, 3}, {1701, 0, 0, 0}, {1820, 0, 0, 0}, {2000, 40, 40, 0}, {2034, 0, 0, 0}, {2053, 0, 0, 0}, {1000, 5, 5, 1}, {1116, 0, 0, 0}}
+	if !slices.Equal(o.Bag, want) {
+		t.Fatalf("%+v", o.Bag)
+	}
+	for name, bag := range map[string]map[int]int{"negative": {3700: -1}, "too many": {3700: 100}, "a sword": {sword: 1}, "unknown": {4351: 1}, "far off": {70000: 1}, "a medicine": {1: 5}, "U-Material": {80: 5}, "too many onions": {2000: 1000}, "too many earrings": {1600: 100}, "an outfit": {2500: 1}, "too many vests": {1000: 100}, "one of two": {3751: 5, 4350: 1000}} {
+		if err := w.edit(w.g, w.saves, "save003", o.Hash, nil, bag, nil); err == nil || !bytes.Equal(w.file("save003"), before) {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	must(t, w.edit(w.g, w.saves, "save003", o.Hash, nil, map[int]int{3700: 0, 3751: 99, 4350: 7, 1600: 0, 1820: 1, 2000: 999, 2034: 12, 1000: 98, 1116: 4}, nil))
+	now, err := unpack(w.file("save003"))
+	must(t, err)
+	put(3700, 0, 3) // still marked as one the player had
+	put(3751, 99, 1)
+	put(4350, 7, 3)
+	put(1600, 0, 3)
+	put(1820, 1, 1)
+	put(2000, 999, 11)
+	put(2034, 12, 1)
+	put(1000, 98, 3)
+	put(1116, 4, 1)
+	le.PutUint32(p[8:], checksum(p))
+	if !bytes.Equal(now, p) {
+		t.Error("something else than the amounts changed")
+	}
+	if o = w.look("save003"); !o.Edited || !slices.Equal(gems(o), []stock{{3700, 0, 3, 2}, {3751, 99, 0, 0}, {4350, 7, 0, 0}}) {
+		t.Errorf("%+v", o.Bag)
+	}
+	// Both kinds of changes in one save, and back by hand.
+	same := map[int]int{3700: 3, 3751: 0, 4350: 0}
+	must(t, w.edit(w.g, w.saves, "save003", o.Hash, map[int]bonuses{0: {500}}, same, nil))
+	if o = w.look("save003"); o.Bag[1].Bag != 0 || o.Members[0].Bonus[0] != 500 {
+		t.Errorf("%+v", o)
+	}
+	must(t, w.edit(w.g, w.saves, "save003", o.Hash, map[int]bonuses{0: o.Members[0].Orig}, same, nil))
+	if !bytes.Equal(w.file("save003"), before) || w.look("save003").Edited {
+		t.Error("not back to the original file")
+	}
+}
+
+func TestEnemyLevels(t *testing.T) {
+	w := newWorld(t)
+	before := w.file("save003")
+	p, _ := unpack(before)
+	on, off := true, false
+	if o := w.look("save003"); o.LevelUp || o.OrigUp {
+		t.Fatal("on in a new save")
+	}
+	must(t, w.edit(w.g, w.saves, "save003", w.look("save003").Hash, nil, nil, &on))
+	now, err := unpack(w.file("save003"))
+	must(t, err)
+	p[0x32] |= 0x10 // flag 308
+	le.PutUint32(p[8:], checksum(p))
+	if o := w.look("save003"); !bytes.Equal(now, p) || !o.LevelUp || o.OrigUp || !o.Edited {
+		t.Fatalf("%+v", o)
+	}
+	// Off again is the original file. Without a word about it, too.
+	must(t, w.edit(w.g, w.saves, "save003", w.look("save003").Hash, nil, nil, &off))
+	if !bytes.Equal(w.file("save003"), before) || w.look("save003").Edited {
+		t.Error("not back to the original file")
+	}
+	// A save that has it from New Game+ keeps it, and it can be taken away.
+	w.put("save004", p, "2026-12-31T18:00")
+	must(t, w.set("save004", map[int]bonuses{0: {500}}))
+	if o := w.look("save004"); !o.LevelUp || !o.OrigUp {
+		t.Errorf("%+v", o)
+	}
+	must(t, w.edit(w.g, w.saves, "save004", w.look("save004").Hash, nil, nil, &off))
+	if o := w.look("save004"); o.LevelUp || !o.OrigUp {
+		t.Errorf("%+v", o)
+	}
+}
+
+func TestItems(t *testing.T) {
+	g, err := loadGame(fakeGame(t))
+	must(t, err)
+	want := []item{
+		{3700, "Defense 1", "quartz", "Earth", 99, ""}, {3751, "Defense 3+", "quartz", "Earth", 99, ""}, {4350, "Hidden Leaf", "quartz", "Mirage", 99, ""},
+		{1600, "Silver Earrings", "accessories", "Against ailments", 99, "Resist Poison (75%), Recover 10% HP & EP/CP+20 before KO"},
+		{1701, "Green Sphere+", "accessories", "Spheres", 99, ""}, {1820, "Regalia Garb", "accessories", "Others", 99, ""},
+		{2000, "Crisp Onion", "ingredients", "Groceries", 999, ""}, {2034, "Monster Meat", "ingredients", "From monsters", 999, ""}, {2053, "Salmon", "ingredients", "Fish", 999, ""},
+		{1000, "Leather Vest", "armor", "Armor", 99, "DEF+16, ADF+12"}, {1116, "Strega-α", "armor", "Boots", 99, "SPD+7. Only for Estelle"},
+	}
+	if !slices.Equal(g.bag, want) {
+		t.Errorf("%+v", g.bag)
+	}
+}
+
 func TestPassingEffectsStay(t *testing.T) {
 	w := newWorld(t)
 	p := fakePayload(t, w.g)
@@ -375,7 +542,7 @@ func TestGameSavesOverAnEdit(t *testing.T) {
 	le.PutUint32(p[8:], checksum(p))
 	w.put("save003", p, "2026-12-24T23:30")
 
-	if err := w.edit(w.g, w.saves, "save003", seen, map[int]bonuses{0: {1, 0, 0, 0, 0}}); !errors.Is(err, errStale) {
+	if err := w.edit(w.g, w.saves, "save003", seen, map[int]bonuses{0: {1, 0, 0, 0, 0}}, nil, nil); !errors.Is(err, errStale) {
 		t.Errorf("wrote over a newer save: %v", err)
 	}
 	if err := w.restore(w.saves, "save003", seen); !errors.Is(err, errStale) {
@@ -501,7 +668,7 @@ func TestRefusesOddFiles(t *testing.T) {
 	if _, err := w.open(w.g, w.saves, "save014"); !errors.Is(err, errNoFit) {
 		t.Errorf("got %v", err)
 	}
-	if err := w.edit(w.g, w.saves, "save014", hashOf(w.file("save014")), map[int]bonuses{0: {1, 1, 1, 1, 1}}); !errors.Is(err, errNoFit) {
+	if err := w.edit(w.g, w.saves, "save014", hashOf(w.file("save014")), map[int]bonuses{0: {1, 1, 1, 1, 1}}, nil, nil); !errors.Is(err, errNoFit) {
 		t.Errorf("got %v", err)
 	}
 	// One odd save doesn't hide the others.
@@ -579,9 +746,9 @@ func TestServer(t *testing.T) {
 			t.Errorf("%s: %d %v", body, code, j)
 		}
 	}
-	code, j = call("POST", "/api/save?slot=save003", w.token, w.host, `{"hash":"`+hash+`","bonus":{"0":[1,2,3,4,5,6,7,8,9,10]}}`)
+	code, j = call("POST", "/api/save?slot=save003", w.token, w.host, `{"hash":"`+hash+`","bonus":{"0":[1,2,3,4,5,6,7,8,9,10]},"levelUp":true}`)
 	open = j["open"].(map[string]any)
-	if code != 200 || open["edited"] != true {
+	if code != 200 || open["edited"] != true || open["levelUp"] != true {
 		t.Fatalf("%d %v", code, j)
 	}
 	code, j = call("POST", "/api/restore?slot=save003", w.token, w.host, `{"hash":"`+open["hash"].(string)+`"}`)
@@ -604,6 +771,15 @@ func TestRealFiles(t *testing.T) {
 	must(t, err)
 	w := &world{app: &app{dir: t.TempDir()}, t: t, g: g, saves: filepath.Join(t.TempDir(), "savedata")}
 	es, _ := os.ReadDir(saves)
+	kinds := map[string]int{}
+	for _, x := range g.bag {
+		if kinds[x.Page]++; (x.Page == "accessories" || x.Page == "armor") != (x.Effect != "") || strings.Contains(x.Effect, "%d") {
+			t.Errorf("%+v", x)
+		}
+	}
+	if kinds["quartz"] != 84 || kinds["armor"] != 55 || kinds["accessories"] != 54 || kinds["ingredients"] != 45 {
+		t.Errorf("%v", kinds)
+	}
 	n, checked, passing, repeated := 0, 0, 0, 0
 	var last map[int][]byte // the party in the save before
 	var lastPayload []byte
@@ -657,7 +833,7 @@ func TestRealFiles(t *testing.T) {
 					le.PutUint32(z[stats[i].total:], uint32(was.total(readBonus(z)[i])))
 				}
 			}
-			q, err := g.build(step, map[int]bonuses{c: b})
+			q, err := g.build(step, map[int]bonuses{c: b}, nil, nil)
 			must(t, err)
 			if repeated++; !bytes.Equal(records(q)[c], r) {
 				t.Errorf("%s, member %d: not what the game made of the same change", e.Name(), c)
@@ -677,6 +853,31 @@ func TestRealFiles(t *testing.T) {
 		}
 		if diff > 4+2*len(stats)*8 || !g.fits(q) {
 			t.Errorf("%s: %d bytes changed", e.Name(), diff)
+		}
+		// Everything at once, on top of the originals: only those amounts, their marks and the checksum change.
+		up := n%2 == 0
+		bag, mine := map[int]int{}, map[int]bool{0x32: true, 8: true, 9: true, 10: true, 11: true}
+		for i, x := range g.bag {
+			bag[x.ID] = (i*7 + n) % (x.Max + 1)
+			for k := 0; k < 3; k++ { // the amount and the mark
+				mine[bagAt+4*x.ID+k] = true
+			}
+		}
+		must(t, w.edit(g, w.saves, e.Name(), w.look(e.Name()).Hash, nil, bag, &up))
+		q, err = unpack(w.file(e.Name()))
+		must(t, err)
+		for i := range p {
+			if p[i] != q[i] && !mine[i] {
+				t.Fatalf("%s: byte %#x changed", e.Name(), i)
+			}
+		}
+		if o := w.look(e.Name()); o.LevelUp != up || (p[0x32]^q[0x32])&^0x10 != 0 {
+			t.Errorf("%s: enemy levels, byte %#x to %#x", e.Name(), p[0x32], q[0x32])
+		}
+		for _, s := range w.look(e.Name()).Bag {
+			if s.Bag != bag[s.ID] || s.Orig != inBag(p, s.ID) {
+				t.Errorf("%s: %+v", e.Name(), s)
+			}
 		}
 		must(t, w.restore(w.saves, e.Name(), w.look(e.Name()).Hash))
 		if !bytes.Equal(w.file(e.Name()), b) {

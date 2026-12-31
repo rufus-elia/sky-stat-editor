@@ -47,7 +47,26 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:344px minmax(0,1fr)}
 .which img{width:192px;height:108px;object-fit:cover;background:var(--panel);outline:1px solid var(--line);flex:none}
 .which p{margin-top:5px}
 .which p+p{color:var(--dim)}
-#table{max-width:1040px}
+.levels{display:grid;grid-template-columns:18px minmax(0,1fr);gap:1px 12px;align-items:center;padding:0 20px 14px;max-width:1040px}
+.levels input{width:18px;height:18px;margin:0;accent-color:var(--brass)}
+.levels label{font-weight:500;justify-self:start}
+.levels.changed label{color:var(--brass)}
+.levels p{grid-column:2;color:var(--dim);font-size:14.5px;max-width:78ch}
+#table,#bag{max-width:1040px}
+.tabs{display:flex;gap:4px;padding:0 20px;max-width:1040px;border-bottom:1px solid var(--line)}
+.tabs button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:8px 14px;color:var(--dim);font-weight:500}
+.tabs button:hover{color:var(--text)}
+.tabs button[aria-selected=true]{color:var(--text);border-color:var(--brass)}
+.all{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid #222c54}
+.all input{width:64px;padding:4px 9px}
+.group .head{display:grid;grid-template-columns:minmax(130px,176px) minmax(0,1fr) 14px;gap:12px;align-items:center;width:100%;padding:5px 20px}
+.element .head{grid-template-columns:14px minmax(90px,150px) minmax(0,1fr) 14px}
+.group .head span{color:var(--dim)}
+.group.edited .head span{color:var(--brass)}
+.gem{width:12px;height:12px;background:var(--gem);transform:rotate(45deg) scale(.9)}
+.group .field{grid-template-columns:minmax(130px,190px) minmax(100px,1fr) 72px 104px;min-height:38px}
+.group .field .note{margin-top:1px}
+.group .worn{color:var(--dim);font-size:14.5px}
 .row{display:grid;grid-template-columns:minmax(110px,1fr) 62px repeat(4,54px) 62px repeat(4,46px) 14px;gap:10px;align-items:center;width:100%;padding:5px 20px}
 .names{position:sticky;top:0;z-index:3;background:var(--night);border-bottom:1px solid var(--line);color:var(--dim);font-weight:500}
 .names :not(:first-child),.head .n{text-align:right}
@@ -117,7 +136,9 @@ dialog .actions{justify-content:flex-end}
   .top{flex-wrap:wrap}#status{order:3;flex-basis:100%}#status:empty{display:none}
   .row{grid-template-columns:minmax(84px,1fr) 50px repeat(4,42px) 40px repeat(4,34px) 12px;gap:6px;padding-left:14px;padding-right:14px;font-size:15px}
   .names{font-size:14.5px}
-  .which,.body,.hint{padding-left:14px;padding-right:14px}
+  .group .head,.all{padding-left:14px;padding-right:14px}
+  .group .field{grid-template-columns:minmax(112px,150px) minmax(80px,1fr) 64px 84px}
+  .which,.levels,.body,.hint{padding-left:14px;padding-right:14px}
   .which img{width:160px;height:90px}
   .field{grid-template-columns:40px minmax(80px,1fr) 78px 112px;gap:0 12px}
 }
